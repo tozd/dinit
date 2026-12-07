@@ -1,4 +1,4 @@
-# This Dockerfile requires DOCKER_BUILDKIT=1 to be build.
+# This Dockerfile requires DOCKER_BUILDKIT=1 to be built.
 # We do not use syntax header so that we do not have to wait
 # for the Dockerfile frontend image to be pulled.
 FROM golang:1.25-alpine3.22 AS build
