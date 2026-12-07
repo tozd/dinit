@@ -1,6 +1,6 @@
 SHELL = /usr/bin/env bash -o pipefail
 
-.PHONY: build build-static test test-ci lint lint-ci fmt fmt-ci clean release lint-docs audit encrypt decrypt sops
+.PHONY: build build-static test test-ci lint lint-ci fmt fmt-ci upgrade clean release lint-docs lint-docs-ci audit encrypt decrypt sops
 
 build:
 	go build $(DINIT_BUILD_FLAGS) -trimpath -ldflags "-s -w" -o dinit gitlab.com/tozd/dinit/cmd/dinit
@@ -17,10 +17,10 @@ test-ci:
 	go tool cover -html=coverage.txt -o coverage.html
 
 lint:
-	golangci-lint run --timeout 4m --color always --allow-parallel-runners --fix
+	golangci-lint run --output.text.colors --allow-parallel-runners --fix
 
 lint-ci:
-	golangci-lint run --timeout 4m --out-format colored-line-number,code-climate:codeclimate.json
+	golangci-lint run --output.text.path=stdout --output.code-climate.path=codeclimate.json
 
 fmt:
 	go mod tidy
@@ -30,14 +30,21 @@ fmt:
 fmt-ci: fmt
 	git diff --exit-code --color=always
 
+upgrade:
+	go run github.com/icholy/gomajor@v0.15.0 get all
+	go mod tidy
+
 clean:
 	rm -f coverage.* codeclimate.json tests.xml dinit
 
 release:
-	npx --yes --package 'release-it@15.4.2' --package '@release-it/keep-a-changelog@3.1.0' -- release-it
+	npx --yes --package 'release-it@19.0.5' --package '@release-it/keep-a-changelog@7.0.0' -- release-it
 
 lint-docs:
-	npx --yes --package 'markdownlint-cli@~0.34.0' -- markdownlint --ignore-path .gitignore --ignore testdata/ '**/*.md'
+	npx --yes --package 'markdownlint-cli@~0.45.0' -- markdownlint --ignore-path .gitignore --ignore testdata/ --fix '**/*.md'
+
+lint-docs-ci: lint-docs
+	git diff --exit-code --color=always
 
 audit:
 	go list -json -deps ./... | nancy sleuth --skip-update-check

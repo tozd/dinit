@@ -1,151 +1,80 @@
-linters-settings:
-  errcheck:
-    check-type-assertions: true
-  gocritic:
-    disabled-checks:
-      - ifElseChain
-  godot:
-    scope: all
-  goimports:
-    local-prefixes: gitlab.com/tozd/dinit
-  gosimple:
-    checks:
-      - all
-  govet:
-    enable-all: true
-    disable:
-      - fieldalignment
-  lll:
-    line-length: 170
-  nestif:
-    min-complexity: 15
-  nolintlint:
-    allow-unused: false
-    require-specific: true
-  stylecheck:
-    checks:
-      - all
-  staticcheck:
-    checks:
-      - all
-  tagalign:
-    strict: true
-  testifylint:
-    require-error:
-      fn-pattern: ^(NoError|NotErrorIs)$
-
+version: "2"
 linters:
-  disable-all: true
-  enable:
-    - asasalint
-    - asciicheck
-    - bidichk
-    - bodyclose
-    - canonicalheader
-    - containedctx
-    - contextcheck
-    - copyloopvar
-    - decorder
-    - dogsled
-    - dupl
-    - dupword
-    - durationcheck
-    - err113
-    - errcheck
-    - errchkjson
-    - errname
-    - errorlint
-    - exhaustive
+  default: all
+  disable:
+    - arangolint
+    - cyclop
+    - depguard
     - exhaustruct
-    - fatcontext
-    - forbidigo
-    - forcetypeassert
-    - ginkgolinter
-    - gocheckcompilerdirectives
-    - gochecknoglobals
-    - gochecknoinits
-    - gochecksumtype
-    - goconst
-    - gocritic
-    - godot
+    - funcorder
+    - funlen
+    - gocognit
+    - gocyclo
+    - godox
+    - gomodguard
+    - nlreturn
+    - unqueryvet
+    - varnamelen
+    - wsl
+    - wsl_v5
+  settings:
+    errcheck:
+      check-type-assertions: true
+    exhaustruct_v5:
+      allow-empty: true
+    gocritic:
+      disabled-checks:
+        - ifElseChain
+    godot:
+      scope: all
+    govet:
+      disable:
+        - fieldalignment
+      enable-all: true
+    lll:
+      line-length: 170
+    nestif:
+      min-complexity: 15
+    nolintlint:
+      require-specific: true
+      allow-unused: false
+    staticcheck:
+      checks:
+        - all
+    tagalign:
+      strict: true
+    testifylint:
+      require-error:
+        fn-pattern: ^(NoError|NotErrorIs)$
+    testpackage:
+      skip-regexp: internal_test\.go$
+    wrapcheck:
+      ignore-sig-regexps:
+        - 'gitlab\.com/tozd/go/errors\.E\)?$'
+  exclusions:
+    generated: strict
+    warn-unused: true
+    rules:
+      - linters:
+          - goconst
+        path: .*_test\.go
+formatters:
+  enable:
     - gofmt
     - gofumpt
-    - goheader
     - goimports
-    - gomoddirectives
-    - gomodguard
-    - goprintffuncname
-    - gosec
-    - gosimple
-    - gosmopolitan
-    - govet
-    - grouper
-    - importas
-    - inamedparam
-    - ineffassign
-    - interfacebloat
-    - intrange
-    - ireturn
-    - lll
-    - loggercheck
-    - maintidx
-    - makezero
-    - mirror
-    - misspell
-    - mnd
-    - musttag
-    - nakedret
-    - nestif
-    - nilerr
-    - nilnil
-    - noctx
-    - nolintlint
-    - nonamedreturns
-    - nosprintfhostport
-    - paralleltest
-    - perfsprint
-    - prealloc
-    - predeclared
-    - promlinter
-    - protogetter
-    - reassign
-    - revive
-    - rowserrcheck
-    - sloglint
-    - spancheck
-    - sqlclosecheck
-    - staticcheck
-    - stylecheck
-    - tagalign
-    - tagliatelle
-    - testableexamples
-    - testifylint
-    - testpackage
-    - thelper
-    - tparallel
-    - typecheck
-    - unconvert
-    - unparam
-    - unused
-    - usestdlibvars
-    - usetesting
-    - wastedassign
-    - whitespace
-    - wrapcheck
-    - zerologlint
-    # - cyclop
-    # - depguard
-    # - funlen
     # - gci
-    # - gocognit
-    # - gocyclo
-    # - godox
-    # - nlreturn
-    # - varnamelen
-    # - wsl
-
+    # - golines
+    # - swaggo
+  settings:
+    goimports:
+      local-prefixes:
+        - gitlab.com/tozd/dinit
+  exclusions:
+    generated: strict
+    warn-unused: true
 issues:
-  exclude-rules:
-    - path: main\.go
-      linters:
-        - lll
+  max-issues-per-linter: 0
+  max-same-issues: 0
+run:
+  timeout: 4m

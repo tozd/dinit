@@ -1,3 +1,4 @@
+// Package pcontrol redirects stdout and stderr of running processes using gitlab.com/tozd/go/pcontrol.
 package pcontrol
 
 import (
@@ -12,12 +13,12 @@ import (
 	"gitlab.com/tozd/go/pcontrol"
 )
 
-// Redirects stdout and stderr of the process with PID pid to provided stdoutWriter and stderrWriter.
+// RedirectStdoutStderr redirects stdout and stderr of the process with PID pid to provided stdoutWriter and stderrWriter.
 // Additionally, it copies original stdout and stderr (before redirect) from the process with PID to
 // this process and returns them. Make sure to close them once you do not need them anymore.
-func RedirectStdoutStderr( //nolint:nonamedreturns
+func RedirectStdoutStderr(
 	_ bool, logWarnf func(msg string, args ...any), pid int, stdoutWriter, stderrWriter *os.File,
-) (stdout, stderr *os.File, err errors.E) {
+) (stdout, stderr *os.File, err errors.E) { //nolint:nonamedreturns
 	p := pcontrol.Process{
 		Pid:        pid,
 		MemorySize: pcontrol.DefaultMemorySize,
@@ -35,12 +36,6 @@ func RedirectStdoutStderr( //nolint:nonamedreturns
 
 	fds, err := p.GetFds([]int{1, 2})
 	if err != nil {
-		// Some file descriptors might be retrieved, so we close them before returning.
-		for _, fd := range fds {
-			if fd != -1 {
-				unix.Close(fd)
-			}
-		}
 		return stdout, stderr, err
 	}
 
@@ -50,7 +45,7 @@ func RedirectStdoutStderr( //nolint:nonamedreturns
 		stdout = os.NewFile(uintptr(fds[0]), fmt.Sprintf("%d/stdout", pid))
 		defer func() {
 			if err != nil {
-				stdout.Close()
+				_ = stdout.Close()
 				stdout = nil
 			}
 		}()
@@ -60,7 +55,7 @@ func RedirectStdoutStderr( //nolint:nonamedreturns
 		stderr = os.NewFile(uintptr(fds[1]), fmt.Sprintf("%d/stderr", pid))
 		defer func() {
 			if err != nil {
-				stderr.Close()
+				_ = stderr.Close()
 				stderr = nil
 			}
 		}()
@@ -102,7 +97,7 @@ func replaceFdForProcessFds(_ bool, logWarnf func(msg string, args ...any), pid 
 	defer func() {
 		for _, fd := range hostFds {
 			if fd != -1 {
-				unix.Close(fd)
+				_ = unix.Close(fd)
 			}
 		}
 	}()
@@ -163,6 +158,9 @@ func replaceFdForProcess(debugLog bool, logWarnf func(msg string, args ...any), 
 	return replaceFdForProcessFds(debugLog, logWarnf, pid, fds, from, to)
 }
 
+// ReplaceFdForProcessAndChildren replaces file descriptors matching from with to in the process with PID pid
+// and all its descendants.
+//
 // A file descriptor we redirected in a direct children process might have been further inherited or
 // duplicated. Because of that we copied the original file descriptor to this process (into from) and
 // traverse the direct children and its descendants and search and replace for any copy of the file
@@ -202,7 +200,7 @@ func ReplaceFdForProcessAndChildren(debugLog bool, logWarnf func(msg string, arg
 
 	for _, entry := range entries {
 		childrenPath := fmt.Sprintf("/proc/%d/task/%s/children", pid, entry.Name())
-		childrenData, e := os.ReadFile(childrenPath)
+		childrenData, e := os.ReadFile(childrenPath) //nolint:gosec
 		if e != nil {
 			if errors.Is(e, os.ErrNotExist) {
 				continue
@@ -211,8 +209,7 @@ func ReplaceFdForProcessAndChildren(debugLog bool, logWarnf func(msg string, arg
 			errors.Details(errE)["path"] = childrenPath
 			return errE
 		}
-		childrenPids := strings.Fields(string(childrenData))
-		for _, childPid := range childrenPids {
+		for childPid := range strings.FieldsSeq(string(childrenData)) {
 			p, e := strconv.Atoi(childPid)
 			if e != nil {
 				errE := errors.WithMessage(e, "failed to parse PID")
@@ -229,18 +226,18 @@ func ReplaceFdForProcessAndChildren(debugLog bool, logWarnf func(msg string, arg
 	return nil
 }
 
-// The main function to setup redirect of stdout and stderr for a direct child.
+// RedirectAllStdoutStderr sets up the redirect of stdout and stderr for a direct child.
 // Moreover, for the direct child and all its descendants it also replaces all
 // file descriptors matching those initial stdout and stderr with redirects as well.
 func RedirectAllStdoutStderr(debugLog bool, logWarnf func(msg string, args ...any), pid int) (stdout, stderr *os.File, err errors.E) { //nolint:nonamedreturns
 	defer func() {
 		if err != nil {
 			if stdout != nil {
-				stdout.Close()
+				_ = stdout.Close()
 				stdout = nil
 			}
 			if stderr != nil {
-				stderr.Close()
+				_ = stderr.Close()
 				stderr = nil
 			}
 		}
@@ -252,24 +249,24 @@ func RedirectAllStdoutStderr(debugLog bool, logWarnf func(msg string, args ...an
 		return stdout, stderr, err
 	}
 	// Writer is not needed once it is (successfully or not) passed to the adopted process.
-	defer stdoutWriter.Close()
+	defer stdoutWriter.Close() //nolint:errcheck
 	stderr, stderrWriter, e := os.Pipe()
 	if e != nil {
 		err = errors.WithStack(e)
 		return stdout, stderr, err
 	}
 	// Writer is not needed once it is (successfully or not) passed to the adopted process.
-	defer stderrWriter.Close()
+	defer stderrWriter.Close() //nolint:errcheck
 
 	originalStdout, originalStderr, err := RedirectStdoutStderr(debugLog, logWarnf, pid, stdoutWriter, stderrWriter)
 	if err != nil {
 		return stdout, stderr, err
 	}
 	if originalStdout != nil {
-		defer originalStdout.Close()
+		defer originalStdout.Close() //nolint:errcheck
 	}
 	if originalStderr != nil {
-		defer originalStderr.Close()
+		defer originalStderr.Close() //nolint:errcheck
 	}
 
 	if originalStdout != nil {

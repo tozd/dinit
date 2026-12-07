@@ -20,16 +20,19 @@ variables:
   # Disable umask 0000. See: https://gitlab.com/gitlab-org/gitlab-runner/-/issues/1736
   FF_DISABLE_UMASK_FOR_DOCKER_EXECUTOR: 1
   PACKAGE_REGISTRY_URL: "${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages/generic"
+  FF_SCRIPT_SECTIONS: 1
+  FF_TIMESTAMPS: 1
 
 test:
   stage: test
 
-  image: golang:1.25-alpine3.22
+  image: golang:1.27-alpine3.24
 
   before_script:
     - apk --update add make bash gcc musl-dev
-    - (cd /go; go install gotest.tools/gotestsum@v1.12.3)
-    - (cd /go; go install github.com/boumenot/gocover-cobertura@v1.4.0)
+    - (cd /go; go install gotest.tools/gotestsum@v1.13.0)
+    - (cd /go; go install github.com/boumenot/gocover-cobertura@v1.5.0)
+    - go version
 
   script:
     - make test-ci
@@ -52,7 +55,7 @@ test:
 test_e2e:
   stage: test
 
-  image: golang:1.25-alpine3.22
+  image: golang:1.27-alpine3.24
 
   services:
     - name: docker:28-dind
@@ -62,7 +65,8 @@ test_e2e:
 
   before_script:
     - apk --update add docker-cli docker-cli-buildx make bash gcc musl-dev
-    - (cd /go; go install github.com/boumenot/gocover-cobertura@v1.4.0)
+    - (cd /go; go install github.com/boumenot/gocover-cobertura@v1.5.0)
+    - go version
     - docker info
     - echo "$CI_REGISTRY_PASSWORD" | docker login --username "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
 
@@ -96,11 +100,11 @@ test_e2e:
 lint:
   stage: test
 
-  image: golang:1.25-alpine3.22
+  image: golang:1.27-alpine3.24
 
   before_script:
     - apk --update add make bash gcc musl-dev
-    - wget -O- -nv https://raw.githubusercontent.com/golangci/golangci-lint/master/install.sh | sh -s -- -b $(go env GOPATH)/bin v1.64.8
+    - wget -O- -nv https://golangci-lint.run/install.sh | sh -s -- -b $(go env GOPATH)/bin v2.15.0
 
   script:
     - make lint-ci
@@ -114,12 +118,12 @@ lint:
 fmt:
   stage: test
 
-  image: golang:1.25-alpine3.22
+  image: golang:1.27-alpine3.24
 
   before_script:
     - apk --update add make bash git gcc musl-dev grep
-    - go install mvdan.cc/gofumpt@v0.9.1
-    - go install golang.org/x/tools/cmd/goimports@v0.37.0
+    - go install mvdan.cc/gofumpt@v0.12.0
+    - go install golang.org/x/tools/cmd/goimports@v0.50.0
 
   script:
     - make fmt-ci
@@ -127,22 +131,22 @@ fmt:
 lint_docs:
   stage: test
 
-  image: node:17-alpine3.14
+  image: node:24.21-alpine3.24
 
   before_script:
-    - apk --update add make bash
+    - apk --update add make bash git
 
   script:
-    - make lint-docs
+    - make lint-docs-ci
 
 audit:
   stage: test
 
-  image: golang:1.25-alpine3.22
+  image: golang:1.27-alpine3.24
 
   before_script:
     - apk --update add make bash git gcc musl-dev
-    - go install github.com/sonatype-nexus-community/nancy@v1.0.52
+    - go install github.com/sonatype-nexus-community/nancy/v2@v2.1.0
 
   script:
     - make audit
@@ -150,7 +154,7 @@ audit:
 commits:
   stage: test
 
-  image: golang:1.25-alpine3.22
+  image: golang:1.27-alpine3.24
 
   variables:
     GIT_DEPTH: "0"
@@ -175,8 +179,6 @@ docker:
   before_script:
     - docker info
     - echo "$CI_REGISTRY_PASSWORD" | docker login --username "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
-    - docker run --privileged --rm tonistiigi/binfmt --uninstall "qemu-*"
-    - docker run --privileged --rm tonistiigi/binfmt:qemu-v9.2.2 --install arm64
 
   script:
     - docker build
@@ -222,7 +224,7 @@ upload_binaries:
 publish:
   stage: deploy
 
-  image: golang:1.25-alpine3.22
+  image: golang:1.27-alpine3.24
 
   script:
     - GOPROXY=proxy.golang.org go list -m "gitlab.com/tozd/dinit@$CI_COMMIT_REF_NAME"

@@ -15,6 +15,7 @@
 // us pids of zombie processes as well and we can reap them explicitly by the pid.
 // See: https://github.com/golang/go/issues/60481
 
+// Package dinit implements dinit, a specialized init for Docker containers.
 package dinit
 
 import (
@@ -65,6 +66,7 @@ const reparentingTerminatingInterval = reparentingInterval / 10
 // How long to wait after SIGTERM to send SIGKILL to a reparented process?
 var reparentingKillTimeout = 30 * time.Second //nolint:gochecknoglobals
 
+// RFC3339Milli is the time layout of timestamps dinit adds to logs, RFC 3339 with milliseconds.
 const RFC3339Milli = "2006-01-02T15:04:05.000Z07:00"
 
 const (
@@ -87,7 +89,7 @@ const (
 
 var procStatRegexp = regexp.MustCompile(`\((.*)\) (.+)`)
 
-var _SC_CLK_TCK = getClockTicks() //nolint:revive,stylecheck,gochecknoglobals
+var _SC_CLK_TCK = getClockTicks() //nolint:revive,staticcheck,gochecknoglobals
 
 const matureProcessAge = 10 * time.Millisecond
 
@@ -181,8 +183,12 @@ func getExitCode() int {
 	return 0
 }
 
+// StdOutLog is the logger to which dinit writes lines of stdout of services,
+// prefixed with a timestamp, service name, and stage.
 var StdOutLog = log.New(os.Stdout, "", logFlags) //nolint:gochecknoglobals
 
+// Main configures dinit from environment variables, runs services and handles reparented processes
+// until all services finish or dinit is terminated, and then exits the process.
 func Main() {
 	ConfigureLog(os.Getenv("DINIT_LOG_LEVEL"))
 
@@ -252,6 +258,8 @@ func Main() {
 	os.Exit(status)
 }
 
+// ConfigureLog configures logging for log level (none, error, warn, info, or debug).
+// Empty level means warn.
 func ConfigureLog(level string) {
 	log.SetFlags(logFlags)
 
@@ -351,6 +359,8 @@ func cmdRun(cmd *exec.Cmd) errors.E {
 	return err
 }
 
+// RunServices runs services from dir in g. Every subdirectory of dir (which does not start with a dot)
+// is a service. If there are no services, it cancels MainContext.
 func RunServices(ctx context.Context, g *errgroup.Group, dir string) errors.E {
 	entries, e := os.ReadDir(dir)
 	if e != nil {
@@ -366,7 +376,7 @@ func RunServices(ctx context.Context, g *errgroup.Group, dir string) errors.E {
 			continue
 		}
 		p := path.Join(dir, name)
-		info, e := os.Stat(p)
+		info, e := os.Stat(p) //nolint:gosec
 		if e != nil {
 			err := errors.WithStack(e)
 			maybeSetExitCode(exitDinitFailure, err)
@@ -391,8 +401,10 @@ func RunServices(ctx context.Context, g *errgroup.Group, dir string) errors.E {
 	return nil
 }
 
+// RedirectToLogWithPrefix writes non-empty lines from reader to logger l, prefixed with a timestamp,
+// name, and stage, and closes reader once it is read. Errors reading input are logged as warnings.
 func RedirectToLogWithPrefix(l *log.Logger, stage, name, input string, reader io.ReadCloser) {
-	defer reader.Close()
+	defer reader.Close() //nolint:errcheck
 
 	scanner := bufio.NewScanner(reader)
 
@@ -422,8 +434,11 @@ func redirectStdoutWithPrefix(stage, name string, reader io.ReadCloser) {
 	RedirectToLogWithPrefix(StdOutLog, stage, name, "stdout", reader)
 }
 
+// RedirectJSON copies lines with JSON objects from reader to writer, adding service (jsonName),
+// stage, and logged (timestamp) fields to them, and closes reader once it is read. Other non-empty
+// lines are logged as warnings.
 func RedirectJSON(stage, name string, jsonName []byte, reader io.ReadCloser, writer io.Writer) {
-	defer reader.Close()
+	defer reader.Close() //nolint:errcheck
 
 	scanner := bufio.NewScanner(reader)
 	timeBuffer := make([]byte, 0, len(RFC3339Milli))
@@ -530,7 +545,7 @@ func doRedirectAndWait(
 func terminateService(runCmd *exec.Cmd, name string, jsonName []byte, p string) errors.E {
 	logInfof("%s/run: terminating", name)
 	r := path.Join(p, "terminate")
-	cmd := exec.Command(r)
+	cmd := exec.Command(r) //nolint:gosec,noctx
 	cmd.Dir = p
 	cmd.Env = append(os.Environ(), fmt.Sprintf("DINIT_PID=%d", runCmd.Process.Pid))
 
@@ -547,8 +562,8 @@ func terminateService(runCmd *exec.Cmd, name string, jsonName []byte, p string) 
 	stderr, stderrWriter, e := os.Pipe()
 	if e != nil {
 		// This will not be used.
-		stdout.Close()
-		stdoutWriter.Close()
+		_ = stdout.Close()
+		_ = stdoutWriter.Close()
 
 		err := errors.WithStack(e)
 		maybeSetExitCode(exitDinitFailure, err)
@@ -562,15 +577,15 @@ func terminateService(runCmd *exec.Cmd, name string, jsonName []byte, p string) 
 	}
 
 	// The child process has inherited the pipe file, so close the copy held in this process.
-	stdoutWriter.Close()
+	_ = stdoutWriter.Close()
 	stdoutWriter = nil //nolint:wastedassign
-	stderrWriter.Close()
+	_ = stderrWriter.Close()
 	stderrWriter = nil //nolint:wastedassign
 
 	if err != nil {
 		// These will not be used.
-		stdout.Close()
-		stderr.Close()
+		_ = stdout.Close()
+		_ = stderr.Close()
 
 		// If terminate program does not exist, we send SIGTERM instead.
 		if errors.Is(err, os.ErrNotExist) {
@@ -613,7 +628,7 @@ func runService(ctx context.Context, g *errgroup.Group, name, p string) errors.E
 	r := path.Join(p, "run")
 	// We do not use CommandContext here because we want to run finishService
 	// inside the errgroup and count it with knownRunningChildren.
-	cmd := exec.Command(r)
+	cmd := exec.Command(r) //nolint:gosec,noctx
 	cmd.Dir = p
 
 	// We do not use StdoutPipe and StderrPipe so that we can control when pipe is closed.
@@ -629,8 +644,8 @@ func runService(ctx context.Context, g *errgroup.Group, name, p string) errors.E
 	stderr, stderrWriter, e := os.Pipe()
 	if e != nil {
 		// This will not be used.
-		stdout.Close()
-		stdoutWriter.Close()
+		_ = stdout.Close()
+		_ = stdoutWriter.Close()
 
 		err := errors.WithStack(e)
 		maybeSetExitCode(exitDinitFailure, err)
@@ -644,15 +659,15 @@ func runService(ctx context.Context, g *errgroup.Group, name, p string) errors.E
 	}
 
 	// The child process has inherited the pipe file, so close the copy held in this process.
-	stdoutWriter.Close()
+	_ = stdoutWriter.Close()
 	stdoutWriter = nil //nolint:wastedassign
-	stderrWriter.Close()
+	_ = stderrWriter.Close()
 	stderrWriter = nil //nolint:wastedassign
 
 	if err != nil {
 		// These will not be used.
-		stdout.Close()
-		stderr.Close()
+		_ = stdout.Close()
+		_ = stderr.Close()
 
 		maybeSetExitCode(exitDinitFailure, err)
 		return err
@@ -716,7 +731,7 @@ func runService(ctx context.Context, g *errgroup.Group, name, p string) errors.E
 func logService(ctx context.Context, g *errgroup.Group, name string, jsonName []byte, p string, serviceStdout *os.File, done <-chan struct{}) (*os.File, errors.E) {
 	r := path.Join(p, "log", "run")
 
-	_, e := os.Stat(r)
+	_, e := os.Stat(r) //nolint:gosec
 	// If log program does not exist, we just return.
 	if errors.Is(e, os.ErrNotExist) {
 		return serviceStdout, nil
@@ -724,7 +739,7 @@ func logService(ctx context.Context, g *errgroup.Group, name string, jsonName []
 
 	logInfof("%s/log: starting", name)
 
-	cmd := exec.Command(r)
+	cmd := exec.Command(r) //nolint:gosec,noctx
 	cmd.Stdin = serviceStdout
 	cmd.Dir = path.Join(p, "log")
 
@@ -741,8 +756,8 @@ func logService(ctx context.Context, g *errgroup.Group, name string, jsonName []
 	stderr, stderrWriter, e := os.Pipe()
 	if e != nil {
 		// This will not be used.
-		stdout.Close()
-		stdoutWriter.Close()
+		_ = stdout.Close()
+		_ = stdoutWriter.Close()
 
 		err := errors.WithStack(e)
 		maybeSetExitCode(exitDinitFailure, err)
@@ -753,15 +768,15 @@ func logService(ctx context.Context, g *errgroup.Group, name string, jsonName []
 	err := cmdRun(cmd)
 
 	// The child process has inherited the pipe file, so close the copy held in this process.
-	stdoutWriter.Close()
+	_ = stdoutWriter.Close()
 	stdoutWriter = nil //nolint:wastedassign
-	stderrWriter.Close()
+	_ = stderrWriter.Close()
 	stderrWriter = nil //nolint:wastedassign
 
 	if err != nil {
 		// These will not be used.
-		stdout.Close()
-		stderr.Close()
+		_ = stdout.Close()
+		_ = stderr.Close()
 
 		// Even if log program does not exist at this point, we
 		// still return the error because it existed above.
@@ -907,7 +922,7 @@ func reparenting(ctx context.Context, g *errgroup.Group, policy policyFunc) erro
 		case <-ticker.C:
 		}
 
-		childrenData, e := os.ReadFile(childrenPath)
+		childrenData, e := os.ReadFile(childrenPath) //nolint:gosec
 		if e != nil {
 			if processNotExist(e) {
 				continue
@@ -950,7 +965,7 @@ func reparenting(ctx context.Context, g *errgroup.Group, policy policyFunc) erro
 // errors but leave it to the caller to decide if and when to do so.
 func getProcessCommandLine(pid int) (string, errors.E) {
 	cmdlinePath := fmt.Sprintf("/proc/%d/cmdline", pid)
-	cmdlineData, e := os.ReadFile(cmdlinePath)
+	cmdlineData, e := os.ReadFile(cmdlinePath) //nolint:gosec
 	if e != nil {
 		if processNotExist(e) {
 			return "", errors.WithStack(os.ErrProcessDone)
@@ -964,7 +979,7 @@ func getProcessCommandLine(pid int) (string, errors.E) {
 // errors but leave it to the caller to decide if and when to do so.
 func getProcessStatus(pid int) (string, []string, errors.E) {
 	statPath := fmt.Sprintf("/proc/%d/stat", pid)
-	statData, e := os.ReadFile(statPath)
+	statData, e := os.ReadFile(statPath) //nolint:gosec
 	if e != nil {
 		if processNotExist(e) {
 			return "", nil, errors.WithStack(os.ErrProcessDone)
@@ -981,6 +996,8 @@ func getProcessStatus(pid int) (string, []string, errors.E) {
 	return string(match[1]), strings.Fields(string(match[2])), nil
 }
 
+// IsZombie returns true if the process with PID pid is a zombie.
+//
 // This is an utility function, so we do not call maybeSetExitCode(exitDinitFailure) on
 // errors but leave it to the caller to decide if and when to do so.
 // TODO: Should we use waitid with WEXITED|WNOHANG|WNOWAIT options?
@@ -992,6 +1009,8 @@ func IsZombie(pid int) (bool, errors.E) {
 	return info[procStatState-procStatOffset] == "Z", nil
 }
 
+// ProcessAge returns for how long the process with PID pid has been running.
+//
 // This is an utility function, so we do not call maybeSetExitCode(exitDinitFailure) on
 // errors but leave it to the caller to decide if and when to do so.
 func ProcessAge(pid int) (time.Duration, errors.E) {
@@ -1034,6 +1053,9 @@ func getProcessProgramName(pid int) (string, errors.E) {
 	return name, nil
 }
 
+// GetProcessInfo returns the command line of the process with PID pid, the name of its program,
+// and its stage (its PID).
+//
 // This is an utility function, so we do not call maybeSetExitCode(exitDinitFailure) on
 // errors but leave it to the caller to decide if and when to do so.
 func GetProcessInfo(pid int) (string, string, string, errors.E) {
@@ -1082,6 +1104,9 @@ func checkProcess(p *os.Process, name, stage, cmdline string) (bool, errors.E) {
 	return true, nil
 }
 
+// ReparentingAdopt is the reparenting policy which adopts the reparented process with PID pid:
+// it redirects stdout and stderr of the process and waits for it to finish.
+//
 // We do not care about context cancellation. Even if the context is canceled we still
 // want to continue adopting reparented processes (and terminating them as soon as possible).
 func ReparentingAdopt(ctx context.Context, g *errgroup.Group, pid int, waiting chan<- struct{}) errors.E {
@@ -1217,6 +1242,8 @@ func doWait(p *os.Process, name, stage string) errors.E {
 	return nil
 }
 
+// ReparentingTerminate is the reparenting policy which terminates the reparented process with PID pid.
+//
 // We do not care about context cancellation. Even if the context is canceled we still
 // want to continue terminating reparented processes.
 func ReparentingTerminate(_ context.Context, g *errgroup.Group, pid int, waiting chan<- struct{}) errors.E {

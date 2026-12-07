@@ -51,7 +51,7 @@ func startProcess(t *testing.T) (*exec.Cmd, *os.File, *os.File, *os.File, *os.Fi
 		_ = stderrWriter2.Close()
 	})
 
-	cmd := exec.Command("/bin/bash", "-c", "read; echo end")
+	cmd := exec.Command("/bin/bash", "-c", "read; echo end") //nolint:noctx
 	cmd.Stdin = stdin
 	cmd.Stdout = stdoutWriter1
 	cmd.Stderr = stderrWriter1

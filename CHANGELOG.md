@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Go 1.27 or newer is required.
+- Docker image is based on Alpine 3.24 and includes regex2json v0.15.0.
+
+### Fixed
+
+- With the `adopt` reparenting policy, redirecting stdout and stderr of an adopted process could crash it
+  if it was multi-threaded, did not finish if it was stopped by job control, and could pass its file
+  descriptors to other processes.
+
 ## [0.4.0] - 2025-09-08
 
 ### Added

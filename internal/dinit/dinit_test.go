@@ -27,10 +27,10 @@ func withLogger(t *testing.T, l *log.Logger, f func()) string {
 	t.Helper()
 
 	reader, writer, err := os.Pipe()
-	defer reader.Close() //nolint:staticcheck
-	// We might double close writer here, but that is OK and we ignore any error.
-	defer writer.Close()
 	require.NoError(t, err)
+	defer reader.Close() //nolint:errcheck
+	// We might double close writer here, but that is OK and we ignore any error.
+	defer writer.Close() //nolint:errcheck
 	orgWriter := l.Writer()
 	l.SetOutput(writer)
 	defer func() {
@@ -39,24 +39,22 @@ func withLogger(t *testing.T, l *log.Logger, f func()) string {
 
 	var wg sync.WaitGroup
 	var data []byte
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
+	wg.Go(func() {
 		data, _ = io.ReadAll(reader)
-	}()
+	})
 	dinit.ConfigureLog("info")
 	f()
-	writer.Close()
+	_ = writer.Close()
 	wg.Wait()
 	return string(data)
 }
 
-func assertLogs(t *testing.T, expected []string, actual string, msgAndArgs ...interface{}) { //nolint:unparam
+func assertLogs(t *testing.T, expected []string, actual string, msgAndArgs ...any) { //nolint:unparam
 	t.Helper()
 
 	lines := strings.Split(actual, "\n")
 	require.Len(t, lines, len(expected)+1)
-	assert.Equal(t, "", lines[len(lines)-1])
+	assert.Empty(t, lines[len(lines)-1])
 
 	rs := []*regexp.Regexp{}
 	for _, r := range expected {
@@ -76,7 +74,7 @@ func assertLogs(t *testing.T, expected []string, actual string, msgAndArgs ...in
 			rs = append(rs[:match], rs[match+1:]...)
 			expected = append(expected[:match], expected[match+1:]...)
 		} else {
-			rxs := []string{}
+			rxs := make([]string, 0, len(expected))
 			for _, r := range expected {
 				rxs = append(rxs, fmt.Sprintf(`"%v"`, r))
 			}
@@ -87,9 +85,10 @@ func assertLogs(t *testing.T, expected []string, actual string, msgAndArgs ...in
 
 func TestReparentingTerminate(t *testing.T) { //nolint:paralleltest
 	dinit.MainContext, dinit.MainCancel = context.WithCancel(context.Background()) //nolint:fatcontext
+	t.Cleanup(dinit.MainCancel)
 
 	l := withLogger(t, log.Default(), func() {
-		cmd := exec.Command("/bin/sleep", "infinity")
+		cmd := exec.Command("/bin/sleep", "infinity") //nolint:noctx
 		e := cmd.Start()
 		require.NoError(t, e)
 		t.Cleanup(func() {
@@ -120,9 +119,10 @@ func TestReparentingTerminate(t *testing.T) { //nolint:paralleltest
 
 func TestReparentingAdoptCancel(t *testing.T) { //nolint:paralleltest
 	dinit.MainContext, dinit.MainCancel = context.WithCancel(context.Background()) //nolint:fatcontext
+	t.Cleanup(dinit.MainCancel)
 
 	l := withLogger(t, log.Default(), func() {
-		cmd := exec.Command("/bin/sleep", "infinity")
+		cmd := exec.Command("/bin/sleep", "infinity") //nolint:noctx
 		e := cmd.Start()
 		require.NoError(t, e)
 		t.Cleanup(func() {
@@ -161,6 +161,7 @@ func TestReparentingAdoptCancel(t *testing.T) { //nolint:paralleltest
 
 func TestReparentingAdoptFinish(t *testing.T) { //nolint:paralleltest
 	dinit.MainContext, dinit.MainCancel = context.WithCancel(context.Background()) //nolint:fatcontext
+	t.Cleanup(dinit.MainCancel)
 
 	l := withLogger(t, log.Default(), func() {
 		stdin, stdinWriter, e := os.Pipe()
@@ -170,7 +171,7 @@ func TestReparentingAdoptFinish(t *testing.T) { //nolint:paralleltest
 			_ = stdinWriter.Close()
 		})
 
-		cmd := exec.Command("/bin/bash", "-c", "read; echo end")
+		cmd := exec.Command("/bin/bash", "-c", "read; echo end") //nolint:noctx
 		cmd.Stdin = stdin
 		e = cmd.Start()
 		require.NoError(t, e)
@@ -220,7 +221,7 @@ func TestGetProcessInfo(t *testing.T) {
 		t.Run(strings.Join(tt.Cmd, " "), func(t *testing.T) {
 			t.Parallel()
 
-			cmd := exec.Command(tt.Cmd[0], tt.Cmd[1:]...) //nolint:gosec
+			cmd := exec.Command(tt.Cmd[0], tt.Cmd[1:]...) //nolint:gosec,noctx
 			e := cmd.Start()
 			require.NoError(t, e)
 			t.Cleanup(func() {
@@ -254,7 +255,7 @@ func TestIsZombie(t *testing.T) {
 		t.Run(strings.Join(tt.Cmd, " "), func(t *testing.T) {
 			t.Parallel()
 
-			cmd := exec.Command(tt.Cmd[0], tt.Cmd[1:]...) //nolint:gosec
+			cmd := exec.Command(tt.Cmd[0], tt.Cmd[1:]...) //nolint:gosec,noctx
 			e := cmd.Start()
 			require.NoError(t, e)
 			t.Cleanup(func() {
@@ -275,7 +276,7 @@ func TestIsZombie(t *testing.T) {
 func TestProcessAge(t *testing.T) {
 	t.Parallel()
 
-	cmd := exec.Command("/bin/sleep", "infinity")
+	cmd := exec.Command("/bin/sleep", "infinity") //nolint:noctx
 	e := cmd.Start()
 	require.NoError(t, e)
 	t.Cleanup(func() {
@@ -300,7 +301,7 @@ func TestRedirectJSON(t *testing.T) { //nolint:paralleltest
 
 		assert.Regexp(t, `\{"test":"foo","service":test,"stage":"run","logged":".+"\}`, out.String())
 	})
-	assert.Equal(t, "", l)
+	assert.Empty(t, l)
 
 	l = withLogger(t, log.Default(), func() {
 		var in bytes.Buffer
@@ -308,7 +309,7 @@ func TestRedirectJSON(t *testing.T) { //nolint:paralleltest
 		in.WriteString(`test`)
 		dinit.RedirectJSON("run", "test", []byte("test"), io.NopCloser(&in), &out)
 
-		assert.Equal(t, "", out.String())
+		assert.Empty(t, out.String())
 	})
 	assert.Regexp(t, `\d+Z dinit: warning: test/run: not JSON stdout: test\n`, l)
 }
@@ -323,11 +324,12 @@ func TestRedirectToLogWithPrefix(t *testing.T) { //nolint:paralleltest
 
 		assert.Regexp(t, `.+Z test/run: test`, out.String())
 	})
-	assert.Equal(t, "", l)
+	assert.Empty(t, l)
 }
 
 func TestRunNoServices(t *testing.T) { //nolint:paralleltest
 	dinit.MainContext, dinit.MainCancel = context.WithCancel(context.Background()) //nolint:fatcontext
+	t.Cleanup(dinit.MainCancel)
 
 	l := withLogger(t, log.Default(), func() {
 		dir := t.TempDir()
@@ -343,26 +345,27 @@ func TestRunNoServices(t *testing.T) { //nolint:paralleltest
 func TestRunServices(t *testing.T) {
 	t.Setenv("DINIT_JSON_STDOUT", "0")
 	dinit.MainContext, dinit.MainCancel = context.WithCancel(context.Background()) //nolint:fatcontext
+	t.Cleanup(dinit.MainCancel)
 
 	var stdout string
 	stderr := withLogger(t, log.Default(), func() {
 		stdout = withLogger(t, dinit.StdOutLog, func() {
 			dir := t.TempDir()
-			e := os.Mkdir(path.Join(dir, "service1"), 0o755)
+			e := os.Mkdir(path.Join(dir, "service1"), 0o750)
 			require.NoError(t, e)
 			e = os.WriteFile(path.Join(dir, "service1", "run"), []byte("#!/bin/sh\necho start\n>&2 echo starterr\nexec sleep 1"), 0o755) //nolint:gosec
 			require.NoError(t, e)
-			e = os.Mkdir(path.Join(dir, "service2"), 0o755)
+			e = os.Mkdir(path.Join(dir, "service2"), 0o750)
 			require.NoError(t, e)
 			e = os.WriteFile(path.Join(dir, "service2", "run"), []byte("#!/bin/sh\necho start\n>&2 echo starterr\nexec sleep infinity"), 0o755) //nolint:gosec
 			require.NoError(t, e)
 			e = os.WriteFile(path.Join(dir, "service2", "terminate"), []byte("#!/bin/sh\necho end\n>&2 echo enderr\nkill -TERM $DINIT_PID"), 0o755) //nolint:gosec
 			require.NoError(t, e)
-			e = os.Mkdir(path.Join(dir, "service3"), 0o755)
+			e = os.Mkdir(path.Join(dir, "service3"), 0o750)
 			require.NoError(t, e)
 			e = os.WriteFile(path.Join(dir, "service3", "run"), []byte("#!/bin/sh\necho start\n>&2 echo starterr\nexec sleep infinity"), 0o755) //nolint:gosec
 			require.NoError(t, e)
-			e = os.Mkdir(path.Join(dir, "service3", "log"), 0o755)
+			e = os.Mkdir(path.Join(dir, "service3", "log"), 0o750)
 			require.NoError(t, e)
 			e = os.WriteFile(path.Join(dir, "service3", "log", "run"), []byte("#!/bin/sh\necho log\n>&2 echo logerr\nexec cat"), 0o755) //nolint:gosec
 			require.NoError(t, e)
