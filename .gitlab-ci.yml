@@ -65,32 +65,24 @@ test_e2e:
 
   before_script:
     - apk --update add docker-cli docker-cli-buildx make bash gcc musl-dev
+    - (cd /go; go install gotest.tools/gotestsum@v1.13.0)
     - (cd /go; go install github.com/boumenot/gocover-cobertura@v1.5.0)
     - go version
     - docker info
     - echo "$CI_REGISTRY_PASSWORD" | docker login --username "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
 
-  # TODO: Use go tool covdata percent to obtain total coverage instead of the workaround with go tool cover -func.
-  #       See: https://github.com/golang/go/issues/66506
   script:
-    - docker build --tag dinit --build-arg DINIT_BUILD_FLAGS="-race -cover -covermode atomic" .
-    - docker run --rm -v "$(pwd)/coverage:/coverage" -v "$(pwd)/tests/service:/etc/service" -e GOCOVERDIR=/coverage -e DINIT_LOG_LEVEL=debug dinit > >(tee -a defaults-stdout.log) 2> >(tee -a defaults-stderr.log >&2)
-    - docker run --rm -v "$(pwd)/coverage:/coverage" -v "$(pwd)/tests/service:/etc/service" -e GOCOVERDIR=/coverage -e DINIT_LOG_LEVEL=debug -e DINIT_REPARENTING_POLICY=adopt dinit > >(tee -a adopt-stdout.log) 2> >(tee -a adopt-stderr.log >&2)
-    - docker run --rm -v "$(pwd)/coverage:/coverage" -v "$(pwd)/tests/service:/etc/service" -e GOCOVERDIR=/coverage -e DINIT_LOG_LEVEL=debug -e DINIT_JSON_STDOUT=0 dinit > >(tee -a nojson-stdout.log) 2> >(tee -a nojson-stderr.log >&2)
-    - ./tests/compare.sh
-    - go tool covdata textfmt -i=coverage -o coverage.txt
-    - gocover-cobertura < coverage.txt > coverage.xml
-    - go tool cover -html=coverage.txt -o coverage.html
-    - go tool cover -func=coverage.txt
+    - make test-e2e-ci
 
   artifacts:
     when: always
     reports:
+      junit: tests-e2e.xml
       coverage_report:
         coverage_format: cobertura
         path: coverage.xml
     paths:
-      - tests/results/*:*.log
+      - tests-e2e.xml
       - coverage.html
       - coverage.xml
     expire_in: never

@@ -1,4 +1,5 @@
 tests.xml
+tests-e2e.xml
 coverage.*
 codeclimate.json
 /coverage

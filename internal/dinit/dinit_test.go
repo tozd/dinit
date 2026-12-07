@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -23,34 +24,77 @@ import (
 	"gitlab.com/tozd/dinit/internal/dinit"
 )
 
-func withLogger(t *testing.T, l *log.Logger, f func()) string {
+// logBuffer is a buffer into which loggers can write concurrently with reading it.
+type logBuffer struct {
+	mu   sync.Mutex
+	data bytes.Buffer
+}
+
+func (b *logBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.data.Write(p) //nolint:wrapcheck
+}
+
+func (b *logBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.data.String()
+}
+
+// withLogger captures output of logger l while f runs and returns it.
+func withLogger(t *testing.T, l *log.Logger, f func(logs *logBuffer)) string {
 	t.Helper()
 
-	reader, writer, err := os.Pipe()
-	require.NoError(t, err)
-	defer reader.Close() //nolint:errcheck
-	// We might double close writer here, but that is OK and we ignore any error.
-	defer writer.Close() //nolint:errcheck
+	var logs logBuffer
 	orgWriter := l.Writer()
-	l.SetOutput(writer)
-	defer func() {
-		l.SetOutput(orgWriter)
-	}()
+	l.SetOutput(&logs)
+	defer l.SetOutput(orgWriter)
 
-	var wg sync.WaitGroup
-	var data []byte
-	wg.Go(func() {
-		data, _ = io.ReadAll(reader)
-	})
 	dinit.ConfigureLog("info")
-	f()
-	_ = writer.Close()
-	wg.Wait()
-	return string(data)
+	f(&logs)
+	return logs.String()
+}
+
+// waitForLogs waits until every regexp in expected matches some line in logs.
+func waitForLogs(t *testing.T, logs *logBuffer, expected []string) {
+	t.Helper()
+
+	rs := make([]*regexp.Regexp, 0, len(expected))
+	for _, r := range expected {
+		rs = append(rs, regexp.MustCompile(r))
+	}
+	require.Eventually(t, func() bool {
+		lines := strings.Split(logs.String(), "\n")
+		for _, r := range rs {
+			if !slices.ContainsFunc(lines, r.MatchString) {
+				return false
+			}
+		}
+		return true
+	}, 5*time.Second, time.Millisecond)
+}
+
+// waitForProcess waits until the process with PID pid runs the program with command line cmdline,
+// or, if cmdline is empty, until the process is a zombie.
+func waitForProcess(t *testing.T, pid int, cmdline string) {
+	t.Helper()
+
+	require.Eventually(t, func() bool {
+		if cmdline == "" {
+			zombie, errE := dinit.IsZombie(pid)
+			return errE == nil && zombie
+		}
+		data, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
+		return err == nil && strings.ReplaceAll(strings.TrimRight(string(data), "\x00"), "\x00", " ") == cmdline
+	}, 5*time.Second, time.Millisecond)
 }
 
 func assertLogs(t *testing.T, expected []string, actual string, msgAndArgs ...any) { //nolint:unparam
 	t.Helper()
+
+	// We modify expected below.
+	expected = slices.Clone(expected)
 
 	lines := strings.Split(actual, "\n")
 	require.Len(t, lines, len(expected)+1)
@@ -87,7 +131,7 @@ func TestReparentingTerminate(t *testing.T) { //nolint:paralleltest
 	dinit.MainContext, dinit.MainCancel = context.WithCancel(context.Background()) //nolint:fatcontext
 	t.Cleanup(dinit.MainCancel)
 
-	l := withLogger(t, log.Default(), func() {
+	l := withLogger(t, log.Default(), func(_ *logBuffer) {
 		cmd := exec.Command("/bin/sleep", "infinity") //nolint:noctx
 		e := cmd.Start()
 		require.NoError(t, e)
@@ -96,8 +140,7 @@ func TestReparentingTerminate(t *testing.T) { //nolint:paralleltest
 			_, _ = cmd.Process.Wait()
 		})
 
-		// So that the command runs.
-		time.Sleep(15 * time.Millisecond)
+		waitForProcess(t, cmd.Process.Pid, "/bin/sleep infinity")
 
 		g, ctx := errgroup.WithContext(dinit.MainContext)
 
@@ -121,7 +164,14 @@ func TestReparentingAdoptCancel(t *testing.T) { //nolint:paralleltest
 	dinit.MainContext, dinit.MainCancel = context.WithCancel(context.Background()) //nolint:fatcontext
 	t.Cleanup(dinit.MainCancel)
 
-	l := withLogger(t, log.Default(), func() {
+	expected := []string{
+		`.+Z dinit: warning: sleep/\d+: adopting reparented child process with PID \d+(: /bin/sleep infinity)?`,
+		`.+Z dinit: info: sleep/\d+: terminating`,
+		`.+Z dinit: info: sleep/\d+: sending SIGTERM to PID \d+`,
+		`.+Z dinit: info: sleep/\d+: PID \d+ finished with signal 15`,
+	}
+
+	l := withLogger(t, log.Default(), func(logs *logBuffer) {
 		cmd := exec.Command("/bin/sleep", "infinity") //nolint:noctx
 		e := cmd.Start()
 		require.NoError(t, e)
@@ -130,8 +180,7 @@ func TestReparentingAdoptCancel(t *testing.T) { //nolint:paralleltest
 			_, _ = cmd.Process.Wait()
 		})
 
-		// So that the command runs.
-		time.Sleep(15 * time.Millisecond)
+		waitForProcess(t, cmd.Process.Pid, "/bin/sleep infinity")
 
 		ctx, cancel := context.WithCancel(dinit.MainContext)
 
@@ -147,23 +196,23 @@ func TestReparentingAdoptCancel(t *testing.T) { //nolint:paralleltest
 		e = g.Wait()
 		require.ErrorIs(t, e, context.Canceled)
 
-		// So that the goroutine reading stdout and stderr from the process completes.
-		time.Sleep(15 * time.Millisecond)
+		waitForLogs(t, logs, expected)
 	})
 
-	assertLogs(t, []string{
-		`.+Z dinit: warning: sleep/\d+: adopting reparented child process with PID \d+(: /bin/sleep infinity)?`,
-		`.+Z dinit: info: sleep/\d+: terminating`,
-		`.+Z dinit: info: sleep/\d+: sending SIGTERM to PID \d+`,
-		`.+Z dinit: info: sleep/\d+: PID \d+ finished with signal 15`,
-	}, l)
+	assertLogs(t, expected, l)
 }
 
 func TestReparentingAdoptFinish(t *testing.T) { //nolint:paralleltest
 	dinit.MainContext, dinit.MainCancel = context.WithCancel(context.Background()) //nolint:fatcontext
 	t.Cleanup(dinit.MainCancel)
 
-	l := withLogger(t, log.Default(), func() {
+	expected := []string{
+		`.+Z dinit: warning: bash/\d+: adopting reparented child process with PID \d+(: /bin/bash -c read; echo end)?`,
+		`.+Z dinit: warning: bash/\d+: not JSON stdout: end`,
+		`.+Z dinit: info: bash/\d+: PID \d+ finished with status 0`,
+	}
+
+	l := withLogger(t, log.Default(), func(logs *logBuffer) {
 		stdin, stdinWriter, e := os.Pipe()
 		require.NoError(t, e)
 		t.Cleanup(func() {
@@ -180,8 +229,7 @@ func TestReparentingAdoptFinish(t *testing.T) { //nolint:paralleltest
 			_, _ = cmd.Process.Wait()
 		})
 
-		// So that the command runs.
-		time.Sleep(15 * time.Millisecond)
+		waitForProcess(t, cmd.Process.Pid, "/bin/bash -c read; echo end")
 
 		g, ctx := errgroup.WithContext(dinit.MainContext)
 
@@ -195,15 +243,10 @@ func TestReparentingAdoptFinish(t *testing.T) { //nolint:paralleltest
 		e = g.Wait()
 		require.NoError(t, e)
 
-		// So that the goroutine reading stdout and stderr from the process completes.
-		time.Sleep(15 * time.Millisecond)
+		waitForLogs(t, logs, expected)
 	})
 
-	assertLogs(t, []string{
-		`.+Z dinit: warning: bash/\d+: adopting reparented child process with PID \d+(: /bin/bash -c read; echo end)?`,
-		`.+Z dinit: warning: bash/\d+: not JSON stdout: end`,
-		`.+Z dinit: info: bash/\d+: PID \d+ finished with status 0`,
-	}, l)
+	assertLogs(t, expected, l)
 }
 
 func TestGetProcessInfo(t *testing.T) {
@@ -229,8 +272,7 @@ func TestGetProcessInfo(t *testing.T) {
 				_, _ = cmd.Process.Wait()
 			})
 
-			// So that the command runs.
-			time.Sleep(15 * time.Millisecond)
+			waitForProcess(t, cmd.Process.Pid, tt.Cmdline)
 
 			cmdline, name, stage, errE := dinit.GetProcessInfo(cmd.Process.Pid)
 			require.NoError(t, errE, "% -+#.1v", errE)
@@ -245,12 +287,13 @@ func TestIsZombie(t *testing.T) {
 	t.Parallel()
 
 	for _, tt := range []struct {
-		Cmd    []string
-		Zombie bool
+		Cmd     []string
+		Cmdline string
+		Zombie  bool
 	}{
-		{[]string{"/bin/bash", "-c", "sleep infinity"}, false},
-		{[]string{"/bin/true"}, true},
-		{[]string{"/bin/sleep", "infinity"}, false},
+		{[]string{"/bin/bash", "-c", "sleep infinity"}, "sleep infinity", false},
+		{[]string{"/bin/true"}, "", true},
+		{[]string{"/bin/sleep", "infinity"}, "/bin/sleep infinity", false},
 	} {
 		t.Run(strings.Join(tt.Cmd, " "), func(t *testing.T) {
 			t.Parallel()
@@ -263,8 +306,7 @@ func TestIsZombie(t *testing.T) {
 				_, _ = cmd.Process.Wait()
 			})
 
-			// So that the command runs.
-			time.Sleep(15 * time.Millisecond)
+			waitForProcess(t, cmd.Process.Pid, tt.Cmdline)
 
 			z, errE := dinit.IsZombie(cmd.Process.Pid)
 			require.NoError(t, errE, "% -+#.1v", errE)
@@ -284,8 +326,7 @@ func TestProcessAge(t *testing.T) {
 		_, _ = cmd.Process.Wait()
 	})
 
-	// So that the command runs.
-	time.Sleep(15 * time.Millisecond)
+	waitForProcess(t, cmd.Process.Pid, "/bin/sleep infinity")
 
 	age, errE := dinit.ProcessAge(cmd.Process.Pid)
 	require.NoError(t, errE, "% -+#.1v", errE)
@@ -293,7 +334,7 @@ func TestProcessAge(t *testing.T) {
 }
 
 func TestRedirectJSON(t *testing.T) { //nolint:paralleltest
-	l := withLogger(t, log.Default(), func() {
+	l := withLogger(t, log.Default(), func(_ *logBuffer) {
 		var in bytes.Buffer
 		var out bytes.Buffer
 		in.WriteString(`{"test":"foo"}`)
@@ -303,7 +344,7 @@ func TestRedirectJSON(t *testing.T) { //nolint:paralleltest
 	})
 	assert.Empty(t, l)
 
-	l = withLogger(t, log.Default(), func() {
+	l = withLogger(t, log.Default(), func(_ *logBuffer) {
 		var in bytes.Buffer
 		var out bytes.Buffer
 		in.WriteString(`test`)
@@ -315,7 +356,7 @@ func TestRedirectJSON(t *testing.T) { //nolint:paralleltest
 }
 
 func TestRedirectToLogWithPrefix(t *testing.T) { //nolint:paralleltest
-	l := withLogger(t, log.Default(), func() {
+	l := withLogger(t, log.Default(), func(_ *logBuffer) {
 		var in bytes.Buffer
 		var out bytes.Buffer
 		outLog := log.New(&out, "", 0)
@@ -331,7 +372,7 @@ func TestRunNoServices(t *testing.T) { //nolint:paralleltest
 	dinit.MainContext, dinit.MainCancel = context.WithCancel(context.Background()) //nolint:fatcontext
 	t.Cleanup(dinit.MainCancel)
 
-	l := withLogger(t, log.Default(), func() {
+	l := withLogger(t, log.Default(), func(_ *logBuffer) {
 		dir := t.TempDir()
 		g, ctx := errgroup.WithContext(dinit.MainContext)
 		errE := dinit.RunServices(ctx, g, dir)
@@ -347,9 +388,41 @@ func TestRunServices(t *testing.T) {
 	dinit.MainContext, dinit.MainCancel = context.WithCancel(context.Background()) //nolint:fatcontext
 	t.Cleanup(dinit.MainCancel)
 
+	expectedStderr := []string{
+		`.+Z dinit: info: service1/run: starting`,
+		`.+Z dinit: info: service3/run: starting`,
+		`.+Z dinit: info: service2/run: starting`,
+		`.+Z dinit: info: service1/run: running with PID \d+`,
+		`.+Z dinit: info: service2/run: running with PID \d+`,
+		`.+Z service1/run: starterr`,
+		`.+Z dinit: info: service3/run: running with PID \d+`,
+		`.+Z dinit: info: service3/log: starting`,
+		`.+Z service2/run: starterr`,
+		`.+Z dinit: info: service3/log: running with PID \d+`,
+		`.+Z service3/run: starterr`,
+		`.+Z service3/log: logerr`,
+		`.+Z dinit: info: service1/run: PID \d+ finished with status 0`,
+		`.+Z dinit: info: service2/run: terminating`,
+		`.+Z dinit: info: service3/run: terminating`,
+		`.+Z dinit: info: service3/run: sending SIGTERM to PID \d+`,
+		`.+Z dinit: info: service3/run: PID \d+ finished with signal 15`,
+		`.+Z dinit: info: service3/log: PID \d+ finished with status 0`,
+		`.+Z dinit: info: service2/term: running with PID \d+`,
+		`.+Z service2/term: enderr`,
+		`.+Z dinit: info: service2/term: PID \d+ finished with status 0`,
+		`.+Z dinit: info: service2/run: PID \d+ finished with signal 15`,
+	}
+	expectedStdout := []string{
+		`.+Z service1/run: start`,
+		`.+Z service2/run: start`,
+		`.+Z service3/run: log`,
+		`.+Z service3/run: start`,
+		`.+Z service2/term: end`,
+	}
+
 	var stdout string
-	stderr := withLogger(t, log.Default(), func() {
-		stdout = withLogger(t, dinit.StdOutLog, func() {
+	stderr := withLogger(t, log.Default(), func(stderrLogs *logBuffer) {
+		stdout = withLogger(t, dinit.StdOutLog, func(stdoutLogs *logBuffer) {
 			dir := t.TempDir()
 			e := os.Mkdir(path.Join(dir, "service1"), 0o750)
 			require.NoError(t, e)
@@ -375,39 +448,10 @@ func TestRunServices(t *testing.T) {
 			e = g.Wait()
 			require.NoError(t, e)
 
-			// So that the goroutine reading stdout and stderr from the process completes.
-			time.Sleep(15 * time.Millisecond)
+			waitForLogs(t, stderrLogs, expectedStderr)
+			waitForLogs(t, stdoutLogs, expectedStdout)
 		})
 	})
-	assertLogs(t, []string{
-		`.+Z dinit: info: service1/run: starting`,
-		`.+Z dinit: info: service3/run: starting`,
-		`.+Z dinit: info: service2/run: starting`,
-		`.+Z dinit: info: service1/run: running with PID \d+`,
-		`.+Z dinit: info: service2/run: running with PID \d+`,
-		`.+Z service1/run: starterr`,
-		`.+Z dinit: info: service3/run: running with PID \d+`,
-		`.+Z dinit: info: service3/log: starting`,
-		`.+Z service2/run: starterr`,
-		`.+Z dinit: info: service3/log: running with PID \d+`,
-		`.+Z service3/run: starterr`,
-		`.+Z service3/log: logerr`,
-		`.+Z dinit: info: service1/run: PID \d+ finished with status 0`,
-		`.+Z dinit: info: service2/run: terminating`,
-		`.+Z dinit: info: service3/run: terminating`,
-		`.+Z dinit: info: service3/run: sending SIGTERM to PID \d+`,
-		`.+Z dinit: info: service3/run: PID \d+ finished with signal 15`,
-		`.+Z dinit: info: service3/log: PID \d+ finished with status 0`,
-		`.+Z dinit: info: service2/term: running with PID \d+`,
-		`.+Z service2/term: enderr`,
-		`.+Z dinit: info: service2/term: PID \d+ finished with status 0`,
-		`.+Z dinit: info: service2/run: PID \d+ finished with signal 15`,
-	}, stderr)
-	assertLogs(t, []string{
-		`.+Z service1/run: start`,
-		`.+Z service2/run: start`,
-		`.+Z service3/run: log`,
-		`.+Z service3/run: start`,
-		`.+Z service2/term: end`,
-	}, stdout)
+	assertLogs(t, expectedStderr, stderr)
+	assertLogs(t, expectedStdout, stdout)
 }
